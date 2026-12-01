@@ -1,166 +1,26 @@
-# 🤖 CucumbersAgents
+# CucumbersAgents · разбор и маршрутизация обращений
 
-Мультиагентная система на базе **LangChain + Ollama** для обработки жалоб.
+Из сообщения «В подъезде третий день не работает лифт» диспетчеру нужны три вещи: что случилось, кому поручить работу и когда ждать ответа. CucumbersAgents — Python-библиотека для такого разбора. Она принимает текст или запись речи и собирает карточку обращения с исходными словами заявителя, нейтральным изложением, категорией, срочностью и решением о маршрутизации.
 
-> Следует шаблону [LangChain Templates](https://github.com/langchain-ai/langchain/tree/v0.2/templates/gemini-functions-agent)
+## Где заканчивается работа модели
 
-## 🎯 Модель
+- **Речь и текст.** Для аудио `faster-whisper` строит транскрипцию. Дальше оба входа проходят один путь. Анализатор и суммаризатор обращаются к `qwen3-vl:4b` через Ollama. Формат ответа модели задаёт Pydantic. Исходная, нормализованная и нейтральная версии текста хранятся раздельно, поэтому читатель может сверить пересказ с оригиналом. [Распознавание](complaintagents/transcription.py) · [Анализатор](complaintagents/analyzer.py) · [Суммаризатор](complaintagents/summarizer.py)
+- **Назначение исполнителя.** После классификации действуют обычные правила Python. Например, для категории `housing` ответственным становится отдел `housing_services`. При одинаковой срочности срок ответа одинаков для любой категории. Критическая срочность включает эскалацию и задаёт срок в два часа. Решение сохраняет причину эскалации. [Маршрутизатор](complaintagents/router.py) · [Модели и сроки](complaintagents/models.py)
+- **Повторные обращения.** Отдельный модуль учитывает повторы, частоту сообщений и уровень подтверждения источника. Историю он хранит в памяти процесса. Полученный балл — эвристика для разбора оператором. [Модуль оценки](complaintagents/antifraud.py)
 
-Все текстовые агенты используют единую модель: **qwen3-vl:4b**
+## Воспроизводимый пример без загрузки модели
 
-## 📁 Структура
+Для проверки правил маршрутизации хватит Python 3.11 и виртуального окружения. Из корня репозитория после активации окружения установите пакет. Исходники используют API LangChain 0.3 и отдельно импортируют интеграцию Ollama.
 
-```
-CucumbersAgents/
-├── complaintagents/       # 🤖 Core agents module
-│   ├── __init__.py        # Agent exports
-│   ├── base.py            # BaseAgent & AgentResult
-│   ├── config.py          # Configuration
-│   ├── models.py          # Domain models & enums
-│   ├── llm_provider.py    # Ollama integration
-│   ├── tools.py           # LangChain @tool functions
-│   ├── transcription.py   # Whisper ASR agent
-│   ├── analyzer.py        # NLU analysis agent (LLM)
-│   ├── summarizer.py      # Text summarization agent (LLM)
-│   ├── router.py          # Routing agent (rules)
-│   ├── antifraud.py       # Fraud detection agent (rules)
-│   ├── orchestrator.py    # Pipeline coordinator
-│   └── claude.md          # Agent-specific instructions
-│
-├── tests/                 # 🧪 Test suite
-│   ├── conftest.py        # Pytest fixtures
-│   ├── test_tools.py      # Tool tests
-│   ├── test_models.py     # Model tests
-│   └── test_agents.py     # Agent tests
-│
-├── __init__.py            # Package re-exports
-├── pyproject.toml         # Package configuration
-├── README.md              # This file
-└── claude.md              # AI instructions
+```sh
+python -m pip install -e ".[dev]" "langchain>=0.3,<0.4" "langchain-community>=0.3,<0.4" "langchain-ollama>=0.3,<0.4"
+python -m pytest -q tests/test_agents.py -k route_medical_complaint
 ```
 
-## 🚀 Установка
+Тест передаёт маршрутизатору готовые признаки обращения о медицинской помощи и проверяет, какому отделу оно досталось. Этот участок можно тестировать без микрофона и сервера генерации. [Тесты агентов](tests/test_agents.py)
 
-```bash
-cd CucumbersAgents
-pip install -e .
-# или
-poetry install
-```
+Полный набор запускается командой `python -m pytest -q`. На Python 3.11 с LangChain 0.3.30 прошли 54 из 58 тестов. Открыты четыре случая: извлечение местоположения из фразы и передача аргументов в трёх тестах инструмента срочности. [Проверки инструментов](tests/test_tools.py)
 
-## 🚀 Использование
+## Полная обработка
 
-```python
-from CucumbersAgents import AgentOrchestrator
-
-# Создание оркестратора
-orchestrator = AgentOrchestrator()
-await orchestrator.initialize()
-
-# Обработка текста
-result = await orchestrator.process_text(
-    text="Жалоба на качество обслуживания...",
-)
-
-# Обработка аудио
-result = await orchestrator.process_audio(
-    audio_path=Path("complaint.wav"),
-)
-
-# Результат
-if result.success:
-    data = result.data
-    print(f"Category: {data.metrics.category}")
-    print(f"Sentiment: {data.metrics.sentiment}")
-    print(f"Neutral text: {data.text_artifacts.neutral}")
-```
-
-## 🛠️ Отдельные агенты
-
-```python
-from CucumbersAgents import AnalyzerAgent, RouterAgent
-
-# Анализатор
-analyzer = AnalyzerAgent()
-await analyzer.initialize()
-result = await analyzer.process("Врач был груб...")
-
-# Маршрутизатор
-router = RouterAgent()
-await router.initialize()
-routing = await router.process(result.data)
-```
-
-## 🔧 Конфигурация
-
-```python
-from CucumbersAgents import AgentSystemConfig, set_agent_config, OllamaConfig
-
-config = AgentSystemConfig()
-config.ollama.model = "llama3:8b"
-set_agent_config(config)
-```
-
-Или через переменные окружения:
-
-```env
-OLLAMA_BASE_URL=http://localhost:11434
-LLM_MODEL=qwen3-vl:4b
-WHISPER_MODEL=small
-```
-
-## 🛠️ LangChain Features
-
-### Tools
-```python
-from CucumbersAgents import get_analysis_tools
-
-tools = get_analysis_tools()
-# [extract_entities, classify_category, analyze_sentiment, check_toxicity, calculate_urgency]
-```
-
-### Structured Output
-```python
-from langchain_core.output_parsers import PydanticOutputParser
-
-parser = PydanticOutputParser(pydantic_object=AnalysisOutput)
-chain = prompt | llm | parser
-```
-
-### Ollama Provider
-```python
-from CucumbersAgents import get_ollama_provider
-
-provider = get_ollama_provider()
-llm = provider.get_llm(temperature=0.3)
-chat = provider.get_chat_model(format="json")
-```
-
-## 🧪 Тестирование
-
-```bash
-pytest tests/ -v
-pytest tests/ --cov=complaintagents
-```
-
-## 📦 Зависимости
-
-```txt
-langchain>=0.1.0
-langchain-core>=0.1.0
-langchain-community>=0.0.10
-faster-whisper>=0.10.0
-pydantic>=2.0.0
-```
-
-## 🔒 Независимость
-
-Модуль может быть выделен в отдельный репозиторий:
-- Собственная конфигурация
-- Собственные модели
-- Собственные тесты
-- pyproject.toml для установки
-
-## 📄 Лицензия
-
-MIT
+Входы библиотеки — асинхронные методы `AgentOrchestrator.process_text` и `process_audio` из пакета `complaintagents`. Оркестратор объединяет результаты стадий, предупреждения и замеры времени в `ProcessingResult`. Для генерации требуется работающий Ollama с моделью `qwen3-vl:4b`, для аудио — веса Whisper (по умолчанию `small`). Последовательность вызовов можно проследить от метода приёма до сборки результата. [Оркестратор](complaintagents/orchestrator.py) · [Настройки сервисов](complaintagents/config.py)
